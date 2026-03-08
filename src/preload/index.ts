@@ -14,7 +14,9 @@ const api: BridgeAPI = {
     openOnBrowser: (url: string): void => ipcRenderer.send(IPC_CHANNELS.UTILS.OPEN_ON_BROWSER, url),
     selectFolderDialog: (options?: { type?: "file" | "folder"; mode?: "single" | "multi"; extensions?: string[] }): Promise<string[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.UTILS.SELECT_FOLDER_DIALOG, options),
-    onPreventedAppClose: (callback: (event: Electron.IpcRendererEvent, desc: string) => void) => ipcRenderer.on(IPC_CHANNELS.UTILS.PREVENTED_APP_CLOSE, callback)
+    onPreventedAppClose: (callback: (event: Electron.IpcRendererEvent, desc: string) => void) => ipcRenderer.on(IPC_CHANNELS.UTILS.PREVENTED_APP_CLOSE, callback),
+    saveModListFile: (filePath: string, fileContents: ModInfoExportType[]): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.UTILS.SAVE_MOD_LIST_FILE, filePath, fileContents),
+    readModListFile: (filePath: string): Promise<ModInfoExportType[] | null> => ipcRenderer.invoke(IPC_CHANNELS.UTILS.READ_MOD_LIST_FILE, filePath)
   },
   appUpdater: {
     onUpdateAvailable: (callback) => ipcRenderer.on(IPC_CHANNELS.APP_UPDATER.UPDATE_AVAILABLE, callback),
