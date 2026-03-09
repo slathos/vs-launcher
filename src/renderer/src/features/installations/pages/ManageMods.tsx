@@ -20,6 +20,8 @@ import { LinkButton, NormalButton } from "@renderer/components/ui/Buttons"
 import { FormButton, FormFieldGroup } from "@renderer/components/ui/FormComponents"
 import { ThinSeparator } from "@renderer/components/ui/ListSeparators"
 import { StickyMenuWrapper, StickyMenuGroupWrapper, StickyMenuGroup, StickyMenuBreadcrumbs, GoBackButton, GoToTopButton, ReloadButton } from "@renderer/components/ui/StickyMenu"
+import { useQueryMod } from "@renderer/features/mods/hooks/useQueryMod"
+import { useQueryMods } from "@renderer/features/mods/hooks/useQueryMods"
 
 function ListMods(): JSX.Element {
   const { t } = useTranslation()
@@ -28,6 +30,8 @@ function ListMods(): JSX.Element {
 
   const getCompleteInstalledMods = useGetCompleteInstalledMods()
   const installMod = useInstallMod()
+  const queryMod = useQueryMod()
+  const queryMods = useQueryMods()
 
   const { id } = useParams()
 
@@ -47,6 +51,7 @@ function ListMods(): JSX.Element {
   const [exportingOverExistingFile, setExportingOverExistingFile] = useState<string | null>(null)
   const [importingModListFile, setImportingModListFile] = useState<[string, ModInfoExportType[]] | null>(null)
   const [importOption, setImportOption] = useState<string>("overwrite")
+  const [importResults, setImportResults] = useState<{ failedQueries: ModInfoExportType[]; failedInstallations: ModInfoExportType[]; successfulInstallations: ModInfoExportType[] } | null>(null)
 
   useEffect(() => {
     if (!installation?._updatingMods) triggerGetCompleteInstalledMods()
@@ -182,7 +187,12 @@ function ListMods(): JSX.Element {
       if (installedMods.length > 0) {
         setImportingModListFile([path, modList])
       } else {
-        await ImportModList("overwrite", path, modList)
+        const results = await ImportModList("overwrite", path, modList)
+        if (results !== null) {
+          setImportResults(results)
+        } else {
+          addNotification(t("features.mods.errorImportingModList"), "error")
+        }
       }
     } else {
       addNotification(t("features.mods.errorModListImportFileNotExist"), "error")
@@ -193,37 +203,148 @@ function ListMods(): JSX.Element {
     return modList != null
   }
 
-  async function ImportModList(option?: string, path?: string, modList?: ModInfoExportType[]): Promise<void> {
+  async function ImportModList(
+    option?: string,
+    path?: string,
+    modList?: ModInfoExportType[]
+  ): Promise<{ failedQueries: ModInfoExportType[]; failedInstallations: ModInfoExportType[]; successfulInstallations: ModInfoExportType[] } | null> {
     option ??= importOption
     path ??= importingModListFile?.[0] ?? ""
     modList ??= importingModListFile?.[1] ?? []
 
+    let failedQueries: ModInfoExportType[]
+    let successfulInstallations: ModInfoExportType[]
+    let failedInstallations: ModInfoExportType[]
+
     switch (option) {
-      case "overwrite":
-        try {
-          for (const element of installedMods) {
-            const deleted = await window.api.pathsManager.deletePath(element.path)
-            if (!deleted) throw "There was an error deleting the mod!"
-          }
-
-          triggerGetCompleteInstalledMods()
-
-          for (const element of modList){
-
-          }
-        } catch (err) {
-          addNotification(t("features.mods.errorDeletingMod"), "error")
-          return
+      case "overwrite": {
+        for (const element of installedMods) {
+          const deleted = await window.api.pathsManager.deletePath(element.path)
+          if (!deleted) throw "There was an error deleting the mod!"
         }
+        const result = await GetAndInstallModsFromList(modList)
+
+        if (result === null) {
+          return result
+        }
+        failedQueries = result.failedQueries
+        failedInstallations = result.failedInstallations
+        successfulInstallations = result.successfulInstallations
         break
-      case "mergeKeep":
+      }
+      case "mergeKeep": {
+        const reducedModList = modList.filter((modInfo) => {
+          const modNameRegex = new RegExp(escapeRegex(modInfo.name), "i")
+          return !installedMods.find((mod) => mod.name.match(modNameRegex))
+        })
+        const result = await GetAndInstallModsFromList(reducedModList)
+
+        if (result === null) {
+          return result
+        }
+        failedQueries = result.failedQueries
+        failedInstallations = result.failedInstallations
+        successfulInstallations = result.successfulInstallations
         break
-      case "mergeOverwrite":
+      }
+      case "mergeOverwrite": {
+        const result = await GetAndInstallModsFromList(modList, true)
+
+        if (result === null) {
+          return result
+        }
+        failedQueries = result.failedQueries
+        failedInstallations = result.failedInstallations
+        successfulInstallations = result.successfulInstallations
         break
-      default:
+      }
+      default: {
         addNotification(t("features.mods.errorModListImportUnknownOption"), "error")
-        return
+        return null
+      }
     }
+
+    triggerGetCompleteInstalledMods()
+
+    return { failedQueries, failedInstallations, successfulInstallations }
+  }
+
+  async function GetAndInstallModsFromList(
+    modList: ModInfoExportType[],
+    uninstallOldMod: boolean = false
+  ): Promise<{ failedQueries: ModInfoExportType[]; failedInstallations: ModInfoExportType[]; successfulInstallations: ModInfoExportType[] } | null> {
+    const failedQueries: ModInfoExportType[] = []
+    const successfulInstallations: ModInfoExportType[] = []
+    const failedInstallations: ModInfoExportType[] = []
+    try {
+      const promises = modList.map((mod) => QueryMod(mod.name, mod.version))
+      const downloadableMods = await Promise.all(promises)
+
+      for (const modInfo of modList) {
+        const modNameRegex = new RegExp(escapeRegex(modInfo.name), "i")
+        const modToInstall = downloadableMods.find((mod) => mod?.name.match(modNameRegex))
+
+        if (modToInstall !== undefined && modToInstall !== null) {
+          const oldMod = uninstallOldMod ? installedMods.find((mod) => mod.name.match(modNameRegex)) : undefined
+          if (await InstallModFromList(modInfo, modToInstall, oldMod)) {
+            successfulInstallations.push(modInfo)
+          } else {
+            failedInstallations.push(modInfo)
+          }
+        } else {
+          failedQueries.push(modInfo)
+        }
+      }
+    } catch (err) {
+      addNotification(t("features.mods.errorDeletingMod"), "error")
+      return null
+    }
+
+    return { failedQueries, failedInstallations, successfulInstallations }
+  }
+
+  async function QueryMod(modName: string, modVersion: string): Promise<DownloadableModType | null> {
+    const modNameRegex = new RegExp(escapeRegex(modName), "i")
+    const modVersionRegex = new RegExp(escapeRegex(modVersion), "i")
+    const mods = await queryMods({ textFilter: encodeURIComponent(modName) })
+    const mod = mods.find((modL) => modL.name.match(modNameRegex))
+
+    if (mod !== undefined) {
+      const downloadableMod = await queryMod({ modid: mod.modid })
+      if (downloadableMod !== undefined && downloadableMod.releases.find((release) => release.modversion.match(modVersionRegex)) !== undefined) {
+        return downloadableMod
+      } else {
+        return null
+      }
+    } else {
+      return null
+    }
+  }
+
+  async function InstallModFromList(modInfo: ModInfoExportType, downloadableMod: DownloadableModType, oldMod?: InstalledModType): Promise<boolean> {
+    const modVersionRegex = new RegExp(escapeRegex(modInfo.version), "i")
+    if (!installation) {
+      return false
+    }
+    const release = downloadableMod.releases.find((release) => release.modversion.match(modVersionRegex))
+    if (!release) {
+      return false
+    }
+    let success = false
+    await installMod({
+      path: installation.path,
+      mod: downloadableMod,
+      release,
+      outName: installation.name,
+      oldMod: oldMod,
+      onFinish: () => (success = true)
+    })
+
+    return success
+  }
+
+  function escapeRegex(text: string): string {
+    return text.replace(/[/\-\\^$*+?.()|[\]{}]/g, "\\$&")
   }
 
   return (
@@ -579,7 +700,7 @@ function ListMods(): JSX.Element {
 
         <PopupDialogPanel title={t("features.mods.importModList")} isOpen={importingModListFile !== null} close={() => setImportingModListFile(null)}>
           <>
-            <p className="text-red-500">{t("features.mods.recommendExportingCurrentModList")}</p>
+            <p className="text-red-500">{t("features.mods.recommendExportingOrBackingUpCurrentModList")}</p>
             <p className="text-zinc-500">{t("features.mods.theseModsAreInModListFile")}</p>
             <ScrollableContainer ref={popupScrollRef}>
               <ListWrapper className="w-full">
@@ -612,8 +733,8 @@ function ListMods(): JSX.Element {
                 title={t("generic.confirm")}
                 className="p-2"
                 onClick={async () => {
-                  await ExportModList()
-                  setExportingOverExistingFile(null)
+                  const result = await ImportModList()
+                  setImportingModListFile(null)
                 }}
                 type="error"
               >
