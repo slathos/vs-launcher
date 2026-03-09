@@ -6,7 +6,9 @@ export const IPC_CHANNELS = {
     SET_PREVENT_APP_CLOSE: "set-prevent-app-close",
     OPEN_ON_BROWSER: "open-on-browser",
     SELECT_FOLDER_DIALOG: "select-folder-dialog",
-    PREVENTED_APP_CLOSE: "prevented-app-close"
+    PREVENTED_APP_CLOSE: "prevented-app-close",
+    SAVE_MOD_LIST_FILE: "save-mod-list-file",
+    READ_MOD_LIST_FILE: "read-mod-list-file"
   },
   APP_UPDATER: {
     UPDATE_AVAILABLE: "update-available",

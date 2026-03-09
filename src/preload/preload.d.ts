@@ -14,6 +14,8 @@ declare global {
       openOnBrowser: (url: string) => void
       selectFolderDialog: (options?: { type?: "file" | "folder"; mode?: "single" | "multi"; extensions?: string[] }) => Promise<string[]>
       onPreventedAppClose: (callback: (event: Electron.IpcRendererEvent) => void) => void
+      saveModListFile: (filePath: string, fileContents: ModInfoExportType[]) => Promise<void>
+      readModListFile: (filePath: string) => Promise<ModInfoExportType[] | null>
     }
     appUpdater: {
       onUpdateAvailable: (callback) => void

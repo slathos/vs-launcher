@@ -90,6 +90,11 @@ declare global {
     _lastVersion?: string
   }
 
+  type ModInfoExportType = {
+    name: string
+    version: version
+  }
+
   type ErrorInstalledModType = { zipname: string; path: string }
 
   type DownloadableModOnListType = {

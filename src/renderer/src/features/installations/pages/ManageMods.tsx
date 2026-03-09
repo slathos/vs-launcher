@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react"
 import { useParams } from "react-router-dom"
 import { Trans, useTranslation } from "react-i18next"
-import { PiArrowClockwiseDuotone, PiFolderOpenDuotone, PiTrashDuotone, PiXCircleDuotone } from "react-icons/pi"
+import { PiArrowClockwiseDuotone, PiExport, PiFolderOpenDuotone, PiTrashDuotone, PiXCircleDuotone } from "react-icons/pi"
+import { BiImport } from "react-icons/bi"
 import { FiExternalLink, FiLoader } from "react-icons/fi"
 import clsx from "clsx"
 
@@ -16,9 +17,11 @@ import ScrollableContainer from "@renderer/components/ui/ScrollableContainer"
 import PopupDialogPanel from "@renderer/components/ui/PopupDialogPanel"
 import InstallModPopup from "@renderer/features/mods/components/InstallModPopup"
 import { LinkButton, NormalButton } from "@renderer/components/ui/Buttons"
-import { FormButton } from "@renderer/components/ui/FormComponents"
+import { FormButton, FormFieldGroup } from "@renderer/components/ui/FormComponents"
 import { ThinSeparator } from "@renderer/components/ui/ListSeparators"
 import { StickyMenuWrapper, StickyMenuGroupWrapper, StickyMenuGroup, StickyMenuBreadcrumbs, GoBackButton, GoToTopButton, ReloadButton } from "@renderer/components/ui/StickyMenu"
+import { useQueryMod } from "@renderer/features/mods/hooks/useQueryMod"
+import { useQueryMods } from "@renderer/features/mods/hooks/useQueryMods"
 
 function ListMods(): JSX.Element {
   const { t } = useTranslation()
@@ -27,6 +30,8 @@ function ListMods(): JSX.Element {
 
   const getCompleteInstalledMods = useGetCompleteInstalledMods()
   const installMod = useInstallMod()
+  const queryMod = useQueryMod()
+  const queryMods = useQueryMods()
 
   const { id } = useParams()
 
@@ -41,6 +46,12 @@ function ListMods(): JSX.Element {
   const [gettingMods, setGettingMods] = useState<boolean>(false)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const popupScrollRef = useRef<HTMLDivElement | null>(null)
+
+  const [exportingOverExistingFile, setExportingOverExistingFile] = useState<string | null>(null)
+  const [importingModListFile, setImportingModListFile] = useState<[string, ModInfoExportType[]] | null>(null)
+  const [importOption, setImportOption] = useState<string>("overwrite")
+  const [importResults, setImportResults] = useState<{ failedQueries: ModInfoExportType[]; failedInstallations: ModInfoExportType[]; successfulInstallations: ModInfoExportType[] } | null>(null)
 
   useEffect(() => {
     if (!installation?._updatingMods) triggerGetCompleteInstalledMods()
@@ -134,6 +145,208 @@ function ListMods(): JSX.Element {
     }
   }
 
+  async function ExportModListHandler(): Promise<void> {
+    if (!installation) return addNotification(t("features.installations.noInstallationFound"), "error")
+    const path = (await window.api.utils.selectFolderDialog({ type: "file", mode: "single", extensions: [".json"] }))[0]
+
+    if (await window.api.pathsManager.checkPathExists(path)) {
+      setExportingOverExistingFile(path)
+    } else {
+      await ExportModList(path)
+    }
+  }
+  async function ExportModList(path?: string): Promise<void> {
+    path ??= exportingOverExistingFile ?? ""
+    try {
+      const exportModList: ModInfoExportType[] = []
+      installedMods.forEach((element) => {
+        exportModList.push({ name: element.name, version: element.version })
+      })
+
+      await window.api.utils.saveModListFile(path, exportModList)
+    } catch (err) {
+      addNotification(t("features.mods.errorExportingModList"), "error")
+    } finally {
+      addNotification(t("features.mods.modListExportSuccessful"), "success")
+    }
+  }
+
+  async function ImportModListHandler(): Promise<void> {
+    if (!installation) return addNotification(t("features.installations.noInstallationFound"), "error")
+    if (installation._backuping || installation._restoringBackup) return addNotification(t("features.mods.cantImportWhileInUse"), "error")
+
+    const path = (await window.api.utils.selectFolderDialog({ type: "file", mode: "single", extensions: [".json"] }))[0]
+    if (await window.api.pathsManager.checkPathExists(path)) {
+      const incomingModList = await window.api.utils.readModListFile(path)
+      if (!incomingModList) {
+        addNotification(t("features.mods.errorModListImportCouldntReadModListFile"), "error")
+        return
+      }
+      ValidateModList(incomingModList)
+      const modList: ModInfoExportType[] = incomingModList
+      if (installedMods.length > 0) {
+        setImportingModListFile([path, modList])
+      } else {
+        const results = await ImportModList("overwrite", path, modList)
+        if (results !== null) {
+          setImportResults(results)
+        } else {
+          addNotification(t("features.mods.errorImportingModList"), "error")
+        }
+      }
+    } else {
+      addNotification(t("features.mods.errorModListImportFileNotExist"), "error")
+    }
+  }
+
+  function ValidateModList(modList: ModInfoExportType[] | null): modList is ModInfoExportType[] {
+    return modList != null
+  }
+
+  async function ImportModList(
+    option?: string,
+    path?: string,
+    modList?: ModInfoExportType[]
+  ): Promise<{ failedQueries: ModInfoExportType[]; failedInstallations: ModInfoExportType[]; successfulInstallations: ModInfoExportType[] } | null> {
+    option ??= importOption
+    path ??= importingModListFile?.[0] ?? ""
+    modList ??= importingModListFile?.[1] ?? []
+
+    let failedQueries: ModInfoExportType[]
+    let successfulInstallations: ModInfoExportType[]
+    let failedInstallations: ModInfoExportType[]
+
+    switch (option) {
+      case "overwrite": {
+        for (const element of installedMods) {
+          const deleted = await window.api.pathsManager.deletePath(element.path)
+          if (!deleted) throw "There was an error deleting the mod!"
+        }
+        const result = await GetAndInstallModsFromList(modList)
+
+        if (result === null) {
+          return result
+        }
+        failedQueries = result.failedQueries
+        failedInstallations = result.failedInstallations
+        successfulInstallations = result.successfulInstallations
+        break
+      }
+      case "mergeKeep": {
+        const reducedModList = modList.filter((modInfo) => {
+          const modNameRegex = new RegExp(escapeRegex(modInfo.name), "i")
+          return !installedMods.find((mod) => mod.name.match(modNameRegex))
+        })
+        const result = await GetAndInstallModsFromList(reducedModList)
+
+        if (result === null) {
+          return result
+        }
+        failedQueries = result.failedQueries
+        failedInstallations = result.failedInstallations
+        successfulInstallations = result.successfulInstallations
+        break
+      }
+      case "mergeOverwrite": {
+        const result = await GetAndInstallModsFromList(modList, true)
+
+        if (result === null) {
+          return result
+        }
+        failedQueries = result.failedQueries
+        failedInstallations = result.failedInstallations
+        successfulInstallations = result.successfulInstallations
+        break
+      }
+      default: {
+        addNotification(t("features.mods.errorModListImportUnknownOption"), "error")
+        return null
+      }
+    }
+
+    triggerGetCompleteInstalledMods()
+
+    return { failedQueries, failedInstallations, successfulInstallations }
+  }
+
+  async function GetAndInstallModsFromList(
+    modList: ModInfoExportType[],
+    uninstallOldMod: boolean = false
+  ): Promise<{ failedQueries: ModInfoExportType[]; failedInstallations: ModInfoExportType[]; successfulInstallations: ModInfoExportType[] } | null> {
+    const failedQueries: ModInfoExportType[] = []
+    const successfulInstallations: ModInfoExportType[] = []
+    const failedInstallations: ModInfoExportType[] = []
+    try {
+      const promises = modList.map((mod) => QueryMod(mod.name, mod.version))
+      const downloadableMods = await Promise.all(promises)
+
+      for (const modInfo of modList) {
+        const modNameRegex = new RegExp(escapeRegex(modInfo.name), "i")
+        const modToInstall = downloadableMods.find((mod) => mod?.name.match(modNameRegex))
+
+        if (modToInstall !== undefined && modToInstall !== null) {
+          const oldMod = uninstallOldMod ? installedMods.find((mod) => mod.name.match(modNameRegex)) : undefined
+          if (await InstallModFromList(modInfo, modToInstall, oldMod)) {
+            successfulInstallations.push(modInfo)
+          } else {
+            failedInstallations.push(modInfo)
+          }
+        } else {
+          failedQueries.push(modInfo)
+        }
+      }
+    } catch (err) {
+      addNotification(t("features.mods.errorDeletingMod"), "error")
+      return null
+    }
+
+    return { failedQueries, failedInstallations, successfulInstallations }
+  }
+
+  async function QueryMod(modName: string, modVersion: string): Promise<DownloadableModType | null> {
+    const modNameRegex = new RegExp(escapeRegex(modName), "i")
+    const modVersionRegex = new RegExp(escapeRegex(modVersion), "i")
+    const mods = await queryMods({ textFilter: encodeURIComponent(modName) })
+    const mod = mods.find((modL) => modL.name.match(modNameRegex))
+
+    if (mod !== undefined) {
+      const downloadableMod = await queryMod({ modid: mod.modid })
+      if (downloadableMod !== undefined && downloadableMod.releases.find((release) => release.modversion.match(modVersionRegex)) !== undefined) {
+        return downloadableMod
+      } else {
+        return null
+      }
+    } else {
+      return null
+    }
+  }
+
+  async function InstallModFromList(modInfo: ModInfoExportType, downloadableMod: DownloadableModType, oldMod?: InstalledModType): Promise<boolean> {
+    const modVersionRegex = new RegExp(escapeRegex(modInfo.version), "i")
+    if (!installation) {
+      return false
+    }
+    const release = downloadableMod.releases.find((release) => release.modversion.match(modVersionRegex))
+    if (!release) {
+      return false
+    }
+    let success = false
+    await installMod({
+      path: installation.path,
+      mod: downloadableMod,
+      release,
+      outName: installation.name,
+      oldMod: oldMod,
+      onFinish: () => (success = true)
+    })
+
+    return success
+  }
+
+  function escapeRegex(text: string): string {
+    return text.replace(/[/\-\\^$*+?.()|[\]{}]/g, "\\$&")
+  }
+
   return (
     <ScrollableContainer ref={scrollRef}>
       <div className="min-h-full flex flex-col items-center justify-center gap-2">
@@ -175,6 +388,14 @@ function ListMods(): JSX.Element {
                   }}
                 >
                   <PiFolderOpenDuotone className="text-xl" />
+                </FormButton>
+                <FormButton title={t("features.mods.exportModList")} className="p-1 w-fit h-8" onClick={ExportModListHandler}>
+                  <PiExport className="text-x1" />
+                  <p>{t("features.mods.exportModListButton")}</p>
+                </FormButton>
+                <FormButton title={t("features.mods.importModList")} className="p-1 w-fit h-8" onClick={ImportModListHandler}>
+                  <BiImport className="text-x1" />
+                  <p>{t("features.mods.importModListButton")}</p>
                 </FormButton>
               </StickyMenuGroup>
             </StickyMenuGroupWrapper>
@@ -455,6 +676,73 @@ function ListMods(): JSX.Element {
             </>
           )}
         </div>
+        <PopupDialogPanel title={t("features.mods.overwriteModListFile")} isOpen={exportingOverExistingFile !== null} close={() => setExportingOverExistingFile(null)}>
+          <>
+            <p>{t("features.mods.areYouSureOverwrite")}</p>
+            <div className="flex gap-4 items-center justify-center text-lg">
+              <FormButton title={t("generic.cancel")} className="p-2" onClick={() => setExportingOverExistingFile(null)} type="success">
+                <PiXCircleDuotone />
+              </FormButton>
+              <FormButton
+                title={t("generic.confirm")}
+                className="p-2"
+                onClick={async () => {
+                  await ExportModList()
+                  setExportingOverExistingFile(null)
+                }}
+                type="error"
+              >
+                <PiTrashDuotone />
+              </FormButton>
+            </div>
+          </>
+        </PopupDialogPanel>
+
+        <PopupDialogPanel title={t("features.mods.importModList")} isOpen={importingModListFile !== null} close={() => setImportingModListFile(null)}>
+          <>
+            <p className="text-red-500">{t("features.mods.recommendExportingOrBackingUpCurrentModList")}</p>
+            <p className="text-zinc-500">{t("features.mods.theseModsAreInModListFile")}</p>
+            <ScrollableContainer ref={popupScrollRef}>
+              <ListWrapper className="w-full">
+                <ListGroup>
+                  {importingModListFile != null ? (
+                    importingModListFile[1].map((modItem) => <ListItem key={modItem.name + modItem.version}>{`${modItem.name} : ${modItem.version}`}</ListItem>)
+                  ) : (
+                    <ListItem>Empty</ListItem>
+                  )}
+                </ListGroup>
+              </ListWrapper>
+            </ScrollableContainer>
+            <p className="text-zinc-400">{t("features.mods.selectModImportOptions")}</p>
+            <div className="flex gap-4 items-center justify-center text-lg">
+              <FormFieldGroup alignment="x">
+                <input type="radio" name="importOptionRadio" onClick={() => setImportOption("overwrite")} checked={importOption === "overwrite"}>
+                  {t("features.mods.importOptionOverwrite")}
+                </input>
+                <input type="radio" name="importOptionRadio" onClick={() => setImportOption("mergeKeep")} checked={importOption === "mergeKeep"}>
+                  {t("features.mods.importOptionMergeKeep")}
+                </input>
+                <input type="radio" name="importOptionRadio" onClick={() => setImportOption("mergeOverwrite")} checked={importOption === "mergeOverwrite"}>
+                  {t("features.mods.importOptionMergeOverwrite")}
+                </input>
+              </FormFieldGroup>
+              <FormButton title={t("generic.cancel")} className="p-2" onClick={() => setImportingModListFile(null)} type="success">
+                <PiXCircleDuotone />
+              </FormButton>
+              <FormButton
+                title={t("generic.confirm")}
+                className="p-2"
+                onClick={async () => {
+                  const result = await ImportModList()
+                  setImportingModListFile(null)
+                }}
+                type="error"
+              >
+                <BiImport />
+              </FormButton>
+            </div>
+          </>
+        </PopupDialogPanel>
       </div>
     </ScrollableContainer>
   )

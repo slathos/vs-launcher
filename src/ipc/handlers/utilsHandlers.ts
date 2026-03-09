@@ -1,5 +1,6 @@
 import { ipcMain, dialog, app, shell } from "electron"
 import { platform } from "os"
+import fse from "fs-extra"
 
 import { IPC_CHANNELS } from "@src/ipc/ipcChannels"
 import { logMessage } from "@src/utils/logManager"
@@ -49,3 +50,35 @@ ipcMain.handle(IPC_CHANNELS.UTILS.SELECT_FOLDER_DIALOG, async (_event, options?:
 
   return result.filePaths
 })
+
+ipcMain.handle(IPC_CHANNELS.UTILS.SAVE_MOD_LIST_FILE, async (_event, filePath: string, fileContents: ModInfoExportType[]): Promise<void> => {
+  try {
+    const jsonContents = JSON.parse(JSON.stringify(fileContents))
+    await fse.writeJSON(filePath, jsonContents)
+    return
+  } catch (err) {
+    logMessage("error", `[back] [ipc] [ipc/handlers/utilsHandlers.ts] [SAVE_MOD_LIST_FILE] Error saving mod list file at ${filePath}.`)
+    logMessage("debug", `[back] [ipc] [ipc/handlers/utilsHandlers.ts] [SAVE_MOD_LIST_FILE] Error saving mod list file at ${filePath}: ${err}`)
+    return
+  }
+})
+
+ipcMain.handle(IPC_CHANNELS.UTILS.READ_MOD_LIST_FILE, async (_event, filePath: string): Promise<ModInfoExportType[] | null> => {
+  try {
+    const jsonContents = await fse.readJSON(filePath)
+    return validateModList(jsonContents)
+  } catch (err) {
+    logMessage("error", `[back] [ipc] [ipc/handlers/utilsHandlers.ts] [SAVE_MOD_LIST_FILE] Error saving mod list file at ${filePath}.`)
+    logMessage("debug", `[back] [ipc] [ipc/handlers/utilsHandlers.ts] [SAVE_MOD_LIST_FILE] Error saving mod list file at ${filePath}: ${err}`)
+    return null
+  }
+})
+
+function validateModList(modList: ModInfoExportType[]): ModInfoExportType[] {
+  modList.forEach((element) => {
+    if (!element.name || typeof element.name !== "string" || !element.version || typeof element.version !== "string") {
+      throw new Error("Couldn't validate config file")
+    }
+  })
+  return modList as ModInfoExportType[]
+}
